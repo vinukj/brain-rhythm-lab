@@ -1,0 +1,8 @@
+# Python 3.9 is required by frenztoolkit 0.3.2 (native CPython 3.9 extensions).
+numpy==1.26.4
+scipy==1.11.4
+fastapi==0.103.2
+uvicorn[standard]==0.23.2
+pydantic==1.10.13
+bleak==1.0.1
+frenztoolkit==0.3.2

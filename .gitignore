@@ -1,0 +1,22 @@
+# Runtime data written by the booth (BOOTH_DATA_DIR defaults to ./data):
+# config.json holds the band's device ID and product key; recordings and logs
+# are per-session EEG data; chrome-profile is the booth's own Chrome profile.
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local environment overrides
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*.log

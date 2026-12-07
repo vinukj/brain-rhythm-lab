@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Brain Rhythm Lab</title>
+  <link rel="stylesheet" href="/css/app.css?v=25">
+</head>
+<body>
+  <header class="topbar">
+    <button class="brand" id="homeBtn" type="button" title="Back to the menu">
+      <svg viewBox="0 0 40 20" aria-hidden="true"><path d="M1 10h7l3-7 4 14 4-11 3 6 3-2h14" /></svg>
+      Brain Rhythm Lab
+    </button>
+    <div class="visitor" id="visitorBox"></div>
+    <div class="device" id="deviceBox"></div>
+    <button class="icon-btn" id="settingsBtn" type="button" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg>
+    </button>
+  </header>
+
+  <main id="screen" tabindex="-1"></main>
+
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <form method="dialog" id="settingsForm">
+      <h2 id="settingsTitle">Settings</h2>
+      <fieldset>
+        <legend>Band</legend>
+        <label>Device ID <input name="deviceId" autocomplete="off" placeholder="FRENZN12"></label>
+        <label>Product key <input name="productKey" type="password" autocomplete="off" placeholder="Leave blank to keep the saved key"></label>
+        <label>Mains frequency
+          <select name="mains"><option value="50">50 Hz (India, Europe, most of Asia)</option><option value="60">60 Hz (Americas, Japan east)</option></select>
+        </label>
+        <div class="row">
+          <button type="button" id="connectBtn" class="btn">Connect band</button>
+          <button type="button" id="disconnectBtn" class="btn ghost">Disconnect</button>
+        </div>
+        <p class="note" id="connNote"></p>
+      </fieldset>
+      <fieldset>
+        <legend>Apps</legend>
+        <label>Focus signal for Thread the Needle
+          <select name="focusSource">
+            <option value="index">Beta against alpha + theta (fast, computed here)</option>
+            <option value="band">The band's own focus score (slower)</option>
+          </select>
+        </label>
+        <label>Seconds per maths question <input name="mathSeconds" type="number" min="8" max="60"></label>
+        <label>Stroop sprint length, seconds <input name="stroopSeconds" type="number" min="20" max="120"></label>
+        <label>Needle steering strength <input name="needleGain" type="range" min="0.15" max="0.7" step="0.05"></label>
+        <label>Hop trigger sensitivity <input name="hopSensitivity" type="range" min="0.5" max="1.6" step="0.1"></label>
+        <label class="check"><input name="sound" type="checkbox"> Sounds and the alpha hum</label>
+      </fieldset>
+      <div class="row end">
+        <button type="button" class="btn ghost" id="clearBoards">Clear leaderboards</button>
+        <button value="save" class="btn">Save</button>
+      </div>
+      <!-- Native "close without saving": works with no script, skips validation. Kept last so Enter still means Save. -->
+      <button class="icon-btn dialog-close" type="submit" value="cancel" formnovalidate aria-label="Close settings without saving" title="Close without saving"
+              style="position:absolute; top:14px; right:14px;">
+        <svg viewBox="0 0 24 24" aria-hidden="true" style="width:24px; height:24px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round;"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </form>
+  </dialog>
+
+  <aside id="simHint" hidden></aside>
+  <script type="module" src="/js/main.js?v=25"></script>
+</body>
+</html>
