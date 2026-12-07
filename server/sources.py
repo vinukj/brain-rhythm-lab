@@ -1,10 +1,12 @@
 """Where EEG comes from: the real band (via the worker) or a simulator."""
 from __future__ import annotations
 
+import hmac
 import json
 import math
 import os
 import random
+import secrets
 import socket
 import subprocess
 import sys
@@ -15,6 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 WORKER = Path(__file__).with_name("frenz_worker.py")
 STARTUP_TIMEOUT = float(os.environ.get("BOOTH_STARTUP_TIMEOUT", "240"))
+WORKER_CONNECT_TIMEOUT = 30.0  # Windows: time for the worker to start Python and connect back
+IS_WINDOWS = sys.platform == "win32"
 
 
 class Source:
@@ -60,6 +64,26 @@ class BandSource(Source):
     def start(self) -> None:
         self.session_dir.mkdir(parents=True, exist_ok=True)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._socket = self._spawn_windows() if IS_WINDOWS else self._spawn_posix()
+        threading.Thread(target=self._read, daemon=True, name="band-reader").start()
+        self._send({
+            "cmd": "configure",
+            "device_id": self.device_id,
+            "product_key": self.product_key,
+            "data_folder": str(self.session_dir / "recorded_data"),
+            "read_battery": self.read_battery,
+        })
+        if not self._started.wait(STARTUP_TIMEOUT):
+            self.stop()
+            raise RuntimeError(f"The band did not start streaming within {STARTUP_TIMEOUT:.0f} s.")
+        # _started is also set by an error event or by the worker exiting.
+        if self._error or self._exited:
+            detail = self._error or "The band worker exited before streaming."
+            self.stop()
+            raise RuntimeError(self._friendly(detail))
+
+    def _spawn_posix(self) -> socket.socket:
+        """The worker inherits one end of a socket pair."""
         parent, child = socket.socketpair()
         log = open(self.log_path, "ab", buffering=0)
         try:
@@ -77,23 +101,65 @@ class BandSource(Source):
         finally:
             child.close()
             log.close()
-        self._socket = parent
-        threading.Thread(target=self._read, daemon=True, name="band-reader").start()
-        self._send({
-            "cmd": "configure",
-            "device_id": self.device_id,
-            "product_key": self.product_key,
-            "data_folder": str(self.session_dir / "recorded_data"),
-            "read_battery": self.read_battery,
-        })
-        if not self._started.wait(STARTUP_TIMEOUT):
-            self.stop()
-            raise RuntimeError(f"The band did not start streaming within {STARTUP_TIMEOUT:.0f} s.")
-        # _started is also set by an error event or by the worker exiting.
-        if self._error or self._exited:
-            detail = self._error or "The band worker exited before streaming."
-            self.stop()
-            raise RuntimeError(self._friendly(detail))
+        return parent
+
+    def _spawn_windows(self) -> socket.socket:
+        """The worker connects back over loopback and proves itself with a token.
+
+        Windows cannot hand a socket to a child by number, and a venv's
+        python.exe is a launcher that starts the real interpreter as its own
+        child, so nothing keyed to the child's PID (socket.share) would work.
+        """
+        token = secrets.token_hex(32)
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        log = open(self.log_path, "ab", buffering=0)
+        try:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(4)
+            listener.settimeout(0.5)
+            port = listener.getsockname()[1]
+            self._process = subprocess.Popen(
+                [sys.executable, str(WORKER), "--connect", str(port)],
+                cwd=str(WORKER.parent),
+                env={**os.environ, "BOOTH_WORKER_TOKEN": token},
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                close_fds=True,
+                # The Windows counterpart of a new session: no share in this
+                # console, so Ctrl+C or closing the window reaches only the
+                # server, which then stops the worker in an orderly way.
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+            )
+            deadline = time.monotonic() + WORKER_CONNECT_TIMEOUT
+            while time.monotonic() < deadline:
+                if self._process.poll() is not None:
+                    raise RuntimeError(f"The band worker exited before connecting. See {self.log_path}")
+                try:
+                    connection, _ = listener.accept()
+                except socket.timeout:
+                    continue
+                if self._handshake(connection, token):
+                    return connection
+                connection.close()
+            self._process.kill()
+            raise RuntimeError(f"The band worker did not connect. See {self.log_path}")
+        finally:
+            listener.close()
+            log.close()
+
+    @staticmethod
+    def _handshake(connection: socket.socket, token: str) -> bool:
+        connection.settimeout(5.0)
+        received = b""
+        try:
+            while not received.endswith(b"\n") and len(received) <= 128:
+                chunk = connection.recv(1)
+                if not chunk:
+                    return False
+                received += chunk
+        except OSError:
+            return False
+        connection.settimeout(None)
+        return hmac.compare_digest(received.strip(), token.encode("ascii"))
 
     @staticmethod
     def _friendly(detail: str) -> str:

@@ -6,6 +6,7 @@ Run:  python server/app.py            (real band)
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -19,7 +20,7 @@ from typing import Any, Dict, Optional, Set
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import uvicorn  # noqa: E402
-from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect  # noqa: E402
+from fastapi import Body, FastAPI, Header, HTTPException, WebSocket, WebSocketDisconnect  # noqa: E402
 from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
@@ -159,24 +160,55 @@ class Hub:
 
 hub = Hub()
 app = FastAPI()
+server: Optional[uvicorn.Server] = None
+# run.ps1 sets this so it can stop the server gracefully: Windows has no SIGTERM
+# to send another process, only a hard kill that skips releasing the band.
+SHUTDOWN_TOKEN = os.environ.get("BOOTH_SHUTDOWN_TOKEN", "")
+
+
+def request_shutdown() -> None:
+    """uvicorn's graceful shutdown, which stops the band (see shutdown())."""
+    if server is not None:
+        server.should_exit = True
+    else:
+        os.kill(os.getpid(), signal.SIGTERM)
+
+
+def _pid_alive(pid: int) -> bool:
+    if not settings.IS_WINDOWS:
+        return os.getppid() == pid  # orphaned children are re-parented on POSIX
+    # Windows never re-parents, so ask whether the launcher process still runs.
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+    if not handle:
+        return False
+    try:
+        return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: still running
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _watch_parent(parent: int) -> None:
-    """run.sh passes its PID. If run.sh dies (even kill -9), shut down too, so
-    the server never lingers in the background holding the band."""
+    """run.sh / run.ps1 pass their PID. If the launcher dies (even kill -9),
+    shut down too, so the server never lingers in the background holding the band."""
     while True:
         time.sleep(1.0)
-        if os.getppid() != parent:
-            log.info("run.sh has gone; shutting down")
-            os.kill(os.getpid(), signal.SIGTERM)  # uvicorn's graceful shutdown stops the band
+        if not _pid_alive(parent):
+            log.info("the launcher has gone; shutting down")
+            request_shutdown()
             return
 
 
 @app.on_event("startup")
 async def startup() -> None:
     asyncio.create_task(hub.run())
-    # Closing the terminal sends SIGHUP; treat it like Ctrl+C so the band is released.
-    signal.signal(signal.SIGHUP, lambda *_: os.kill(os.getpid(), signal.SIGTERM))
+    # Closing the terminal sends SIGHUP (on Windows, closing the console window
+    # sends SIGBREAK); treat it like Ctrl+C so the band is released.
+    for name in ("SIGHUP", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: request_shutdown())
     parent = os.environ.get("BOOTH_PARENT_PID", "")
     if parent.isdigit():
         threading.Thread(target=_watch_parent, args=(int(parent),), daemon=True, name="parent-watch").start()
@@ -232,6 +264,16 @@ def post_config(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     return settings.public(config)
 
 
+@app.post("/api/shutdown")
+def post_shutdown(x_booth_token: str = Header("")) -> Dict[str, Any]:
+    # Only the launcher knows the token, so no web page can stop the booth.
+    if not SHUTDOWN_TOKEN or not hmac.compare_digest(x_booth_token, SHUTDOWN_TOKEN):
+        raise HTTPException(status_code=404)
+    log.info("shutdown requested by the launcher")
+    request_shutdown()
+    return {"ok": True}
+
+
 @app.get("/")
 def index() -> FileResponse:
     return FileResponse(settings.WEB_DIR / "index.html", headers={"Cache-Control": "no-store"})
@@ -250,4 +292,5 @@ app.mount("/", FreshStaticFiles(directory=str(settings.WEB_DIR)), name="web")
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="127.0.0.1", port=settings.PORT, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=settings.PORT, log_level="warning"))
+    server.run()

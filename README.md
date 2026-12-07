@@ -25,6 +25,26 @@ A conference-stall demo for the FRENZ band. A visitor puts on the band and recor
 
 If the band can't be found or drops out, the header shows the reason and a **Try again** button. The server and `run.sh` keep running. Press **Cancel** to stop a connection attempt, and **Disconnect** to release the band. To connect automatically on start, set `BOOTH_AUTOCONNECT=1`.
 
+### On Windows
+
+```bat
+run.cmd               :: real band
+run.cmd --sim         :: simulated band, no hardware
+run.cmd --fullscreen  :: true full screen
+run.cmd --no-browser  :: server only
+```
+
+`run.cmd` works from Command Prompt, PowerShell (`.\run.cmd --sim`) or a double-click, and needs no change to PowerShell's execution policy (it runs `run.ps1` with the policy bypassed for that one script). It opens the booth in Chrome's app mode if Chrome is installed, otherwise in Edge's, each with its own profile in `data\`. Closing the booth window or pressing Ctrl+C stops everything and releases the band, as on macOS.
+
+One-time setup: install [Python 3.9](https://www.python.org/downloads/release/python-3913/) (64-bit; tick "Add python.exe to PATH" or keep the `py` launcher), then in the project folder:
+
+```bat
+py -3.9 -m venv .venv
+.venv\Scripts\pip install -r server\requirements.txt
+```
+
+`frenztoolkit` 0.3.2 publishes a 64-bit Windows wheel. Bluetooth must be switched on in Windows Settings, and the band should not be paired with Windows itself (the toolkit connects to it directly). Band credentials are imported from prepsense's config at `%APPDATA%\prepsense\config.json` if it exists, otherwise enter them in Settings.
+
 **Python:** `frenztoolkit` 0.3.2 needs CPython 3.9. `run.sh` uses `./.venv` if it exists, otherwise prepsense's venv (`../prepsense/python-backend/.venv`), which already has everything installed. To make a standalone venv:
 
 ```bash
