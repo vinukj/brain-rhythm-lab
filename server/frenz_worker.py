@@ -4,7 +4,10 @@ Adapted from prepsense's frenz/native_worker.py.  The toolkit owns native
 Bluetooth state, needs the process main thread for CoreBluetooth, and can
 exit the whole process on vendor errors, so it lives outside the web server.
 
-Protocol: newline-delimited JSON over an inherited socket.
+Protocol: newline-delimited JSON over a socket to the server: an inherited
+socket-pair end on macOS/Linux (--socket-fd), or on Windows a loopback
+connection back to the server (--connect PORT), whose first line is the
+one-time token from BOOTH_WORKER_TOKEN.
   parent -> worker: {"cmd": "configure", device_id, product_key, data_folder, read_battery}
                     {"cmd": "stop"}
   worker -> parent: {"event": "battery", "level"}
@@ -34,7 +37,7 @@ RAW_INTERVAL = 0.05
 SCORES_INTERVAL = 1.0
 STARTUP_GRACE_SECONDS = 60.0
 # After a stop request (or the server vanishing), give the toolkit this long to
-# disconnect cleanly, then exit anyway. Exiting makes macOS drop the Bluetooth
+# disconnect cleanly, then exit anyway. Exiting makes the OS drop the Bluetooth
 # link, so the band is never left connected to an orphaned worker.
 HARD_EXIT_SECONDS = 12.0
 BATTERY_HANDOVER_SECONDS = 1.0
@@ -268,11 +271,23 @@ def run(connection: socket.socket) -> int:
     return 0
 
 
+def connect(args: argparse.Namespace) -> socket.socket:
+    if args.socket_fd is not None:  # macOS / Linux: an inherited socket-pair end
+        return socket.socket(fileno=args.socket_fd)
+    # Windows: connect back to the server and prove we are the worker it started.
+    connection = socket.create_connection(("127.0.0.1", args.connect), timeout=10)
+    connection.settimeout(None)
+    connection.sendall(os.environ.pop("BOOTH_WORKER_TOKEN", "").encode("ascii") + b"\n")
+    return connection
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--socket-fd", type=int, required=True)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--socket-fd", type=int)
+    group.add_argument("--connect", type=int, metavar="PORT")
     args = parser.parse_args()
-    connection = socket.socket(fileno=args.socket_fd)
+    connection = connect(args)
     try:
         return run(connection)
     finally:
