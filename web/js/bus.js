@@ -93,6 +93,10 @@ function handle(m) {
       p: m.p,
       sp: Object.fromEntries(BAND_KEYS.map((b) => [b, Math.exp(smooth[b])])),
       artifact: m.artifact,
+      // what the artifact was: the EEG waves test plots blinks and jaw movement, never rail
+      blink: Boolean(m.blink),
+      emg: Boolean(m.emg),
+      rail: Boolean(m.rail),
       focus: m.focus,
       sfocus: smoothFocus,
       contact: m.contact,

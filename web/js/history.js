@@ -6,7 +6,11 @@ import { visitor } from './store.js';
 
 export const HISTORY_SECONDS = 30 * 60;
 
-/** points: { t (epoch seconds), p (band powers) | null, clean, sqc }, oldest first. */
+/**
+ * points, oldest first: { t (epoch seconds), p (band powers) | null, clean,
+ * blink, emg, rail, sqc }. `clean` means no artifact of any kind; `rail` means a
+ * forehead electrode was off the skin, so `p` is not a real measurement.
+ */
 export const history = { points: [], visitorId: visitor.id };
 
 on('bands', (f) => {
@@ -15,7 +19,9 @@ on('bands', (f) => {
     history.visitorId = visitor.id;
   }
   const t = Date.now() / 1000;
-  history.points.push(f.ok ? { t, p: f.p, clean: !f.artifact, sqc: f.sqc } : { t, p: null, clean: false, sqc: f.sqc });
+  history.points.push(f.ok
+    ? { t, p: f.p, clean: !f.artifact, blink: f.blink, emg: f.emg, rail: f.rail, sqc: f.sqc }
+    : { t, p: null, clean: false, blink: false, emg: false, rail: true, sqc: f.sqc });
   const cutoff = t - HISTORY_SECONDS;
   let drop = 0;
   while (drop < history.points.length && history.points[drop].t < cutoff) drop++;

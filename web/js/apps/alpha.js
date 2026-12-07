@@ -6,11 +6,11 @@ import { appFrame, bandPens, card, every, fit, h, stripPanel, wavePanel } from '
 import { Hum, cueClose, cueOpen } from '../audio.js';
 
 const PHASES = [
-  { kind: 'open', seconds: 8 },
-  { kind: 'closed', seconds: 15 },
-  { kind: 'open', seconds: 8 },
-  { kind: 'closed', seconds: 15 },
-  { kind: 'open', seconds: 6 },
+  { kind: 'open', seconds: 15 },
+  { kind: 'closed', seconds: 30 },
+  { kind: 'open', seconds: 15 },
+  { kind: 'closed', seconds: 30 },
+  { kind: 'open', seconds: 15 },
 ];
 const MODES = [[3, 5], [2, 7], [4, 7], [1, 6], [5, 8]];
 const GRAINS = 2800;
@@ -231,7 +231,7 @@ export function mount(root, ctx) {
       h('p', {}, 'Alpha is the brain’s idling rhythm. It grows when you close your eyes and relax. As your alpha rises above your baseline, the sand on this plate stops jittering and gathers into a pattern.'),
       h('p', {}, 'You will hear a chime when to close and open your eyes. While they are closed, a soft hum rises as your alpha rises.'),
       h('div', { class: 'row' },
-        h('button', { class: 'btn big', type: 'button', onclick: guided }, 'Start the guided run (52 s)'),
+        h('button', { class: 'btn big', type: 'button', onclick: guided }, 'Start the guided run'),
         h('button', { class: 'btn ghost', type: 'button', onclick: free }, 'Free play'))));
   }
   intro();
