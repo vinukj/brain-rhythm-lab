@@ -30,6 +30,16 @@ const WINDOWS = [
   { s: HISTORY_SECONDS, label: '30 min', step: 300 },
 ];
 const GAP_SECONDS = 0.8; // readings further apart than this are drawn as a gap
+const READING_SECONDS = 0.25; // the server sends band powers four times a second
+const VALUE_SMOOTH_SECONDS = 1.0; // smoothing of the number beside each graph
+// Blinks and jaw movement are plotted, as a paler stretch of the line, since
+// they are real signal; only moments with a forehead electrode off the skin
+// are left out (their power is not a measurement).
+const ARTIFACT_ALPHA = 0.35;
+/** Whether a reading is drawn on the rhythm graphs. */
+const plottable = (pt) => Boolean(pt.p) && !pt.rail;
+/** What made a reading an artifact, for the hover readout. */
+const artifactName = (pt) => (pt.blink && pt.emg ? 'blink and jaw movement' : pt.blink ? 'blink' : pt.emg ? 'jaw movement' : '');
 const INK = '#1b2541';
 const INK_2 = '#4d5a73';
 const INK_3 = '#8592a6';
@@ -226,7 +236,7 @@ export function mount(root, ctx) {
     h('span', {}, 'The band disconnected. The graphs carry on when it reconnects.'),
     h('button', { class: 'btn small', type: 'button', onclick: () => send({ t: 'connect' }) }, 'Connect'));
   const view = h('div', { class: 'waves-live' },
-    h('p', { class: 'waves-intro' }, 'Each graph is one rhythm at your forehead, updated four times a second. New readings appear on the right. Gaps are moments left out, such as strong blinks or movement. Point at a graph to read any moment; drag it or scroll to look back.'),
+    h('p', { class: 'waves-intro' }, 'Each graph is one rhythm at your forehead, updated four times a second. New readings appear on the right. Paler stretches are blinks or jaw movement, which show up strongly at the forehead; gaps are moments an electrode lost contact. Point at a graph to read any moment; drag it or scroll to look back.'),
     h('div', { class: 'wave-rows' }, charts.map((c) => c.row), sqcRow),
     timeline,
     offlineNote);
@@ -250,12 +260,29 @@ export function mount(root, ctx) {
         chips[k].classList.toggle('poor', q < 0.5);
       });
     }
-    if (f.ok && f.sp) renderValues(f);
+    if (followValues(f)) renderValues(currentValues());
   }));
-  // Smoothed (about a second), like every other app's readouts, so the number is readable.
-  function renderValues(f) {
+  offs.push(on('status', (s) => { if (s.state !== 'streaming') smoothedLog = null; }));
+  // Smoothed over about a second so the number is readable. Unlike the other
+  // apps' shared readout (bus.js), which holds still through blinks and jaw
+  // movement, this follows them, so the number agrees with the graphs. Only
+  // readings with a forehead electrode off the skin are skipped.
+  let smoothedLog = null;
+  function followValues(f) {
+    if (!f.ok || !f.p || f.rail) return false;
+    const k = 1 - Math.exp(-READING_SECONDS / VALUE_SMOOTH_SECONDS);
+    if (!smoothedLog) {
+      smoothedLog = Object.fromEntries(BANDS.map((b) => [b.key, Math.log(f.p[b.key] + 1e-9)]));
+    } else {
+      for (const b of BANDS) smoothedLog[b.key] += (Math.log(f.p[b.key] + 1e-9) - smoothedLog[b.key]) * k;
+    }
+    return true;
+  }
+  const currentValues = () => smoothedLog && Object.fromEntries(BANDS.map((b) => [b.key, Math.exp(smoothedLog[b.key])]));
+  function renderValues(values) {
+    if (!values) return;
     for (const c of charts) {
-      const v = f.sp[c.band.key];
+      const v = values[c.band.key];
       c.meter.hidden = !baseline;
       if (!baseline) { c.num.textContent = fmt(v); c.unit.textContent = 'µV² now'; continue; }
       const ratio = v / baseline.p[c.band.key];
@@ -325,7 +352,7 @@ export function mount(root, ctx) {
     showGraphs(true);
     // From here the graphs are useful even if the band drops: keep them, don't restart.
     view.setAttribute('data-offline-ok', '');
-    if (live.frame?.sp) renderValues(live.frame);
+    renderValues(currentValues() || live.frame?.sp);
     const quality = base.totalFrames ? base.goodFrames / base.totalFrames : 1;
     const totalPower = BANDS.reduce((s, b) => s + base.p[b.key], 0);
     const strongest = [...BANDS].sort((a, b) => base.p[b.key] - base.p[a.key])[0];
@@ -420,7 +447,9 @@ function drawChart(c, range, points, baseline, hoverAge, win) {
 
   // Scale: linear from zero, fitted to what is on screen (and to twice the
   // baseline once there is one). Recomputed only when the view moves on by a
-  // reading or so, and eased, so the line never jumps.
+  // reading or so, and eased, so the line never jumps. Only clean readings set
+  // it: a blink can be 50x the usual delta, and letting it set the scale would
+  // flatten everything else, so blink and jaw peaks clip at the top instead.
   const yKey = `${from}:${to}:${base}`;
   if (yKey !== c.yKey) {
     c.yKey = yKey;
@@ -437,39 +466,54 @@ function drawChart(c, range, points, baseline, hoverAge, win) {
   g.strokeStyle = GRID;
   g.beginPath(); g.moveTo(plot.x, Math.round(Y(0)) - 0.5); g.lineTo(plot.x + plot.w, Math.round(Y(0)) - 0.5); g.stroke();
 
-  // left-out moments: a light tick along the floor
+  // left-out moments (a forehead electrode off the skin): a light tick along the floor
   g.fillStyle = '#c9d3cb';
   for (let i = from; i < to; i++) {
     const pt = points[i];
-    if (pt.clean) continue;
-    const t1 = points[i + 1]?.t ?? pt.t + 0.25;
+    if (plottable(pt)) continue;
+    const t1 = points[i + 1]?.t ?? pt.t + READING_SECONDS;
     g.fillRect(X(pt.t), plot.y + plot.h - 4, Math.max(1.5, X(t1) - X(pt.t)), 4);
   }
 
-  // the rhythm: a 2px line in its colour, broken across gaps
+  // the rhythm: a 2px line in its colour, broken across gaps. A segment that
+  // touches a blink or jaw-movement reading is drawn paler, in its own path.
   g.save();
   g.beginPath(); g.rect(plot.x, plot.y - 2, plot.w, plot.h + 4); g.clip();
-  g.strokeStyle = c.band.color;
   g.lineWidth = win.s > 300 ? 1.25 : 2; // thinner when 30 minutes are squeezed in
   g.lineJoin = 'round';
   g.lineCap = 'round';
-  g.beginPath();
-  let prevT = null;
+  const solid = new Path2D();
+  const pale = new Path2D();
+  let prev = null;
   let head = null;
   for (let i = from; i < to; i++) {
     const pt = points[i];
-    if (!pt.clean || !pt.p) { prevT = null; head = null; continue; }
+    if (!plottable(pt)) { prev = null; head = null; continue; }
     const x = X(pt.t);
     const y = Y(pt.p[key]);
-    if (prevT == null || pt.t - prevT > GAP_SECONDS) g.moveTo(x, y); else g.lineTo(x, y);
-    prevT = pt.t;
-    head = { x, y, t: pt.t };
+    if (prev && pt.t - prev.t <= GAP_SECONDS) {
+      const path = prev.clean && pt.clean ? solid : pale;
+      path.moveTo(prev.x, prev.y);
+      path.lineTo(x, y);
+    } else {
+      // a lone reading after a gap: a dot-sized segment, so it still shows
+      (pt.clean ? solid : pale).moveTo(x, y);
+      (pt.clean ? solid : pale).lineTo(x + 0.01, y);
+    }
+    prev = { x, y, t: pt.t, clean: pt.clean };
+    head = { x, y, t: pt.t, clean: pt.clean };
   }
-  g.stroke();
+  g.strokeStyle = c.band.color;
+  g.globalAlpha = ARTIFACT_ALPHA;
+  g.stroke(pale);
+  g.globalAlpha = 1;
+  g.stroke(solid);
   // the newest reading: a dot at the end of the line (only when it is on screen)
   if (head && range.now - head.t < 1) {
     g.fillStyle = c.band.color;
+    g.globalAlpha = head.clean ? 1 : ARTIFACT_ALPHA;
     g.beginPath(); g.arc(head.x, head.y, 3.5, 0, Math.PI * 2); g.fill();
+    g.globalAlpha = 1;
   }
   g.restore();
 
@@ -502,14 +546,15 @@ function drawChart(c, range, points, baseline, hoverAge, win) {
     const near = nearest(points, t);
     let text = `${timeOfDay(t)}  no reading`;
     if (near && Math.abs(near.t - t) < Math.max(0.5, win.s / plot.w)) {
-      if (near.clean && near.p) {
+      if (plottable(near)) {
         const v = near.p[key];
-        text = `${timeOfDay(t)}  ${base ? `${formatRatio(v / base)} of baseline` : `${fmt(v)} µV²`}`;
+        const what = near.clean ? '' : `  (${artifactName(near) || 'artifact'})`;
+        text = `${timeOfDay(t)}  ${base ? `${formatRatio(v / base)} of baseline` : `${fmt(v)} µV²`}${what}`;
         g.fillStyle = c.band.color;
         g.beginPath(); g.arc(X(near.t), Y(v), 4, 0, Math.PI * 2); g.fill();
         g.strokeStyle = PAPER_HI; g.lineWidth = 2; g.stroke();
       } else {
-        text = `${timeOfDay(t)}  left out (blink or movement)`;
+        text = `${timeOfDay(t)}  left out (forehead electrode off the skin)`;
       }
     }
     crosshair(g, plot, x, text);

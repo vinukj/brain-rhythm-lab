@@ -267,11 +267,17 @@ class Processor:
         for name, low, high in BANDS:
             mask = (frequencies >= low) & (frequencies < high)
             powers[name] = float(np.trapz(power[mask], frequencies[mask])) if np.any(mask) else 0.0
-        artifact = any(
-            blink > BLINK_ARTIFACT_RATIO or emg > EMG_ARTIFACT_RATIO or railed
-            for _, blink, emg, railed in self._recent
-        )
-        message.update({"ok": True, "p": powers, "artifact": bool(artifact)})
+        # Which kinds of artifact touched this window. `artifact` (any of them)
+        # keeps readings out of baselines and the apps; the EEG waves test
+        # still plots blinks and jaw movement and leaves out only `rail`
+        # (a forehead electrode off the skin, whose power is meaningless).
+        blink = any(b > BLINK_ARTIFACT_RATIO for _, b, _, _ in self._recent)
+        emg = any(e > EMG_ARTIFACT_RATIO for _, _, e, _ in self._recent)
+        rail = any(r for _, _, _, r in self._recent)
+        message.update({
+            "ok": True, "p": powers, "artifact": blink or emg or rail,
+            "blink": blink, "emg": emg, "rail": rail,
+        })
         return message
 
     def _contact_of(self, values: np.ndarray) -> int:
