@@ -78,7 +78,7 @@ FRENZ band ──BLE──► frenz_worker.py (subprocess; owns frenztoolkit; ra
 ```
 
 - **`server/dsp.py`** processes the frontal channels (LF, RF) at 125 Hz.
-  - Every 250 ms it computes band power for delta, theta, alpha, beta and gamma (Welch, 2 s window).
+  - Every 250 ms it computes band power for delta, theta, alpha, beta and gamma (Welch, 2 s window). Each channel is first notch-filtered at the mains frequency and its harmonic and band-passed to 1–45 Hz, so slow drift doesn't inflate delta and mains hum stays out of the bands.
   - It flags windows containing artifacts (strong blinks, clenches, lost contact) and rates each electrode's contact.
   - About 20 times a second it reports **blink strength** (0.5–6 Hz frontal envelope) and **clench strength** (20–45 Hz envelope, with the mains frequency notched out). Both are multiples of the person's recent quiet level, so no absolute thresholds are needed.
 - **Baseline** (in the browser) is the trimmed mean of the clean 250 ms band-power frames over 2 minutes, taken in the log domain. One stray blink can't drag it.

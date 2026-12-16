@@ -86,6 +86,44 @@ def test_off_skin_rails_report_no_contact():
     assert bands[-1]["ok"] is False
 
 
+def synthetic_rows(seconds, hum=0.0, t0=1000.0, fs=125.0):
+    """10 Hz alpha plus noise on the band's DC offset and a slow drift, optional 50 Hz hum."""
+    t = np.arange(0, seconds, 1 / fs)
+    rng = np.random.default_rng(0)
+    sig = 10 * np.sin(2 * np.pi * 10 * t) + 3 * rng.standard_normal(len(t)) - 700000 + 50 * t
+    sig = sig + hum * np.sin(2 * np.pi * 50 * t)
+    zero = np.zeros_like(t)
+    return np.column_stack([t0 + t, sig, sig, zero, sig, sig, zero])
+
+
+def band_frames(proc, rows):
+    out = []
+    for start in range(0, len(rows), 6):
+        out.extend(proc.ingest(rows[start:start + 6].tolist()))
+    return [m for m in out if m["t"] == "bands"]
+
+
+def test_mains_hum_does_not_change_band_power():
+    quiet = band_frames(Processor(), synthetic_rows(20))[20:]
+    humming = band_frames(Processor(), synthetic_rows(20, hum=200.0))[20:]
+    for band in ("delta", "theta", "alpha", "beta", "gamma"):
+        a = np.median([m["p"][band] for m in quiet])
+        b = np.median([m["p"][band] for m in humming])
+        assert abs(b / a - 1) < 0.05, band
+
+
+def test_band_power_recovers_after_electrode_off_the_skin():
+    rows = synthetic_rows(16)
+    rows[5 * 125:7 * 125, [1, 4]] = -750000.0  # LF and RF off the skin for 2 s
+    frames = band_frames(Processor(), rows)
+    off = [m for m in frames if 1005.5 < m["ts"] < 1007.0]
+    assert off and all(not m["ok"] for m in off)
+    after = [m for m in frames if m["ts"] > 1011.0]
+    assert after and all(m["ok"] for m in after)
+    alpha = np.median([m["p"]["alpha"] for m in after])
+    assert 40 < alpha < 60  # a 10 uV sine has about 50 uV^2 of power
+
+
 @pytest.mark.skipif(not REAL_RECORDING.exists(), reason="real FRENZ recording not available")
 def test_real_recording_produces_sane_output():
     data = np.fromfile(REAL_RECORDING, dtype=np.float64)

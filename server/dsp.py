@@ -8,6 +8,9 @@ at 125 Hz, arriving in small bursts.  Output: messages for the browser.
   thresholds are needed, plus filtered frontal samples for the live trace.
 * ``bands`` (every 250 ms): absolute band power over the last 2 s of the
   frontal channels, an artifact flag, and per-electrode contact quality.
+  Before the power spectrum, each frontal channel is notch-filtered at the
+  mains frequency and its harmonic and band-passed to 1-45 Hz, as a causal
+  filter that keeps its state between bursts.
 
 Baselines and "relative to baseline" values are computed in the browser, so
 this module is stateless with respect to visitors.
@@ -39,6 +42,9 @@ RAIL = -749_000.0
 # can leave them out of baselines and smoothing.
 BLINK_ARTIFACT_RATIO = 10.0
 EMG_ARTIFACT_RATIO = 4.0
+# The band-pass applied before band power: it spans the five bands, removes
+# slow drift below delta and, with the notch, keeps mains hum out of gamma.
+BAND_PASS = (1.0, 45.0)
 
 
 def _notch_sos(fs: float, mains: float) -> Optional[np.ndarray]:
@@ -75,6 +81,37 @@ class StreamFilter:
             self.zi = sosfilt_zi(self.sos)[:, :, None] * x[0][None, None, :]
         y, self.zi = sosfilt(self.sos, x, axis=0, zi=self.zi)
         return y
+
+
+class GatedFilter:
+    """A StreamFilter for one channel that restarts when the electrode leaves the skin.
+
+    Railed samples (-750000 or exact zeros) would ring through an IIR filter
+    for seconds, so they are not fed to it: they come out as NaN, and the
+    filter starts afresh from the next sample in contact.
+    """
+
+    def __init__(self, sos: np.ndarray):
+        self._filter = StreamFilter(sos)
+
+    def reset(self) -> None:
+        self._filter.reset()
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        out = np.full(x.shape, np.nan)
+        bad = _is_railed(x)
+        n = len(x)
+        i = 0
+        while i < n:
+            j = i
+            while j < n and bad[j] == bad[i]:
+                j += 1
+            if bad[i]:
+                self._filter.reset()
+            else:
+                out[i:j] = self._filter(x[i:j, None])[:, 0]
+            i = j
+        return out
 
 
 class RelativeLevel:
@@ -121,9 +158,13 @@ class Processor:
         self._display = StreamFilter(_chain(notch, butter(2, [1.0, 40.0], btype="band", fs=self.fs, output="sos")))
         self._emg = StreamFilter(_chain(notch, butter(4, [20.0, min(45.0, nyquist - 2)], btype="band", fs=self.fs, output="sos")))
         self._contact_sos = _chain(notch, butter(2, [1.0, 40.0], btype="band", fs=self.fs, output="sos"))
+        band_sos = _chain(notch, butter(4, [BAND_PASS[0], min(BAND_PASS[1], nyquist - 2)], btype="band", fs=self.fs, output="sos"))
+        self._band_filters = [GatedFilter(band_sos) for _ in self.band_channels]
         self._blink_level = RelativeLevel()
         self._emg_levels = [RelativeLevel() for _ in CONTACT_CHANNELS]
         self._buffer = np.empty((0, 7))
+        # The band channels after the notch and band-pass, row for row with _buffer.
+        self._band_buffer = np.empty((0, len(self.band_channels)))
         self._max_rows = int(self.fs * (window_seconds + 2))
         self._last_ts: Optional[float] = None
         self._next_band_ts: Optional[float] = None
@@ -139,12 +180,13 @@ class Processor:
 
     # -- public -----------------------------------------------------------
     def reset(self) -> None:
-        for flt in (self._blink, self._display, self._emg):
+        for flt in (self._blink, self._display, self._emg, *self._band_filters):
             flt.reset()
         self._blink_level.reset()
         for level in self._emg_levels:
             level.reset()
         self._buffer = np.empty((0, 7))
+        self._band_buffer = np.empty((0, len(self.band_channels)))
         self._last_ts = None
         self._next_band_ts = None
         self._recent.clear()
@@ -169,6 +211,10 @@ class Processor:
             self.reset()
         self._last_ts = float(x[-1, 0])
         self._buffer = np.vstack([self._buffer, x])[-self._max_rows:]
+        filtered = np.column_stack([
+            flt(x[:, COL[name]]) for flt, name in zip(self._band_filters, self.band_channels)
+        ])
+        self._band_buffer = np.vstack([self._band_buffer, filtered])[-self._max_rows:]
 
         signal = x[:, [COL[name] for name in CONTACT_CHANNELS]]
         railed = _is_railed(signal)
@@ -232,21 +278,26 @@ class Processor:
         buffer = self._buffer
         if buffer.shape[0] < self.fs:
             return None
-        window = buffer[buffer[:, 0] >= buffer[-1, 0] - self.window_seconds]
+        in_window = buffer[:, 0] >= buffer[-1, 0] - self.window_seconds
+        window = buffer[in_window]
         if window.shape[0] < self.fs:
             return None
+        filtered = self._band_buffer[in_window]
 
         contact = [self._contact_of(window[:, COL[name]]) for name in CONTACT_CHANNELS]
         self._contact = contact
         spectra = []
         frequencies = None
         segment = int(self.fs)
-        for name in self.band_channels:
-            values = window[:, COL[name]]
-            if _is_railed(values).mean() > 0.02:
+        for k in range(len(self.band_channels)):
+            values = filtered[:, k]
+            missing = np.isnan(values)  # railed samples
+            if missing.mean() > 0.02:
                 continue
+            # A few railed samples are left at zero, the filtered signal's mean.
+            values = np.where(missing, 0.0, values)
             frequencies, power = welch(
-                values - np.mean(values), fs=self.fs, nperseg=segment,
+                values, fs=self.fs, nperseg=segment,
                 noverlap=segment // 2, detrend="linear",
             )
             spectra.append(power)
